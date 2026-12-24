@@ -1,6 +1,6 @@
 import torch 
 from torch import nn
-from torch import Factorial as F 
+from torch.nn import Factorial as F 
 from attention import SelfAttention
 
 

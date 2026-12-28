@@ -7,7 +7,7 @@ class VAE_Encoder(nn.Sequential):
     
     def __init__(self):
         super().__init__(
-            nn.Conv2d(3, 128 , kernel_size=3 , stride=1),
+            nn.Conv2d(3, 128, kernel_size=3, stride=1, padding=1),
             VAE_ResidualBlock(128,128),
             VAE_ResidualBlock(128,128),
             
@@ -30,13 +30,12 @@ class VAE_Encoder(nn.Sequential):
                 VAE_ResidualBlock(512,512),
                    
                 VAE_ResidualBlock(512,512),
-                
-                
+
                 VAE_AttentionBlock(512),
-                
+
                 VAE_ResidualBlock(512,512),
                 
-                nn.GroupNorm(32,512),
+                nn.GroupNorm(32,512, eps=1e-6),
                 
                 nn.SiLU(),
                 
@@ -51,20 +50,11 @@ class VAE_Encoder(nn.Sequential):
             if getattr(module, 'stride' , None) == (2,2):
                 
                 x = F.pad(x , (0 , 1 , 0 , 1 ))
-                x = module(x)
-                
-                mean , log_variance = torch.chunk(x , 2 , dim=1)
-                log_variance = torch.clamp(log_variance , -30 , 20)
-                variance = log_variance.exp()
-                stdev = variance.sqrt()
-                
-                # Z=N(0 , 1) -> X = N(0,1)
-                # X = mean + std *  z
-                
-                x = mean + stdev*noise
-                
-                #scale output by constant
-                
-                x*= 0.18215   # 0.18215 is constant 
-                
-                return x 
+            x = module(x)
+
+        mean, log_variance = torch.chunk(x, 2, dim=1)
+        log_variance = torch.clamp(log_variance, -30, 20)
+        stdev = torch.exp(0.5 * log_variance)
+        x = mean + stdev * noise
+
+        return x * 0.18215

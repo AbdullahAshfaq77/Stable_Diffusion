@@ -1,5 +1,6 @@
 import torch
 import numpy as np
+from PIL import Image, ImageOps
 from tqdm import tqdm
 from ddpm import DDPMSampler
 
@@ -17,13 +18,24 @@ def generate(
     cfg_scale=7.5,
     sampler_name="ddpm",
     n_inference_steps=50,
-    models={},
+    models=None,
     seed=None,
     device=None,
     idle_device=None,
     tokenizer=None,
+    width=WIDTH,
+    height=HEIGHT,
+    progress_callback=None,
+    show_progress=True,
 ):
     with torch.no_grad():
+        if models is None or tokenizer is None:
+            raise ValueError("models and tokenizer are required")
+        if width <= 0 or height <= 0 or width % 64 or height % 64:
+            raise ValueError("width and height must be positive multiples of 64")
+        device = torch.device(device or "cpu")
+        if uncond_prompt is None:
+            uncond_prompt = ""
         if not 0 < strength <= 1:
             raise ValueError("strength must be between 0 and 1")
 
@@ -44,17 +56,17 @@ def generate(
         
         if do_cfg:
             # Convert into a list of length Seq_Len=77
-            cond_tokens = tokenizer.batch_encode_plus(
-                [prompt], padding="max_length", max_length=77
-            ).input_ids
+            cond_tokens = tokenizer(
+                [prompt], padding="max_length", max_length=77, truncation=True
+            )["input_ids"]
             # (Batch_Size, Seq_Len)
             cond_tokens = torch.tensor(cond_tokens, dtype=torch.long, device=device)
             # (Batch_Size, Seq_Len) -> (Batch_Size, Seq_Len, Dim)
             cond_context = clip(cond_tokens)
             # Convert into a list of length Seq_Len=77
-            uncond_tokens = tokenizer.batch_encode_plus(
-                [uncond_prompt], padding="max_length", max_length=77
-            ).input_ids
+            uncond_tokens = tokenizer(
+                [uncond_prompt], padding="max_length", max_length=77, truncation=True
+            )["input_ids"]
             # (Batch_Size, Seq_Len)
             uncond_tokens = torch.tensor(uncond_tokens, dtype=torch.long, device=device)
             # (Batch_Size, Seq_Len) -> (Batch_Size, Seq_Len, Dim)
@@ -63,9 +75,9 @@ def generate(
             context = torch.cat([cond_context, uncond_context])
         else:
             # Convert into a list of length Seq_Len=77
-            tokens = tokenizer.batch_encode_plus(
-                [prompt], padding="max_length", max_length=77
-            ).input_ids
+            tokens = tokenizer(
+                [prompt], padding="max_length", max_length=77, truncation=True
+            )["input_ids"]
             # (Batch_Size, Seq_Len)
             tokens = torch.tensor(tokens, dtype=torch.long, device=device)
             # (Batch_Size, Seq_Len) -> (Batch_Size, Seq_Len, Dim)
@@ -74,17 +86,20 @@ def generate(
 
         if sampler_name == "ddpm":
             sampler = DDPMSampler(generator)
-            sampler.set_inference_timesteps(n_inference_steps)
+            sampler.set_inference_steps(n_inference_steps)
         else:
-            raise ValueError("Unknown sampler value %s. ")
+            raise ValueError(f"Unknown sampler value: {sampler_name}")
 
-        latents_shape = (1, 4, LATENTS_HEIGHT, LATENTS_WIDTH)
+        latents_shape = (1, 4, height // 8, width // 8)
 
-        if input_image:
+        if input_image is not None:
             encoder = models["encoder"]
             encoder.to(device)
 
-            input_image_tensor = input_image.resize((WIDTH, HEIGHT))
+            input_image_tensor = ImageOps.fit(
+                input_image.convert("RGB"), (width, height),
+                method=Image.Resampling.LANCZOS,
+            )
             # (Height, Width, Channel)
             input_image_tensor = np.array(input_image_tensor)
             # (Height, Width, Channel) -> (Height, Width, Channel)
@@ -114,7 +129,7 @@ def generate(
         diffusion = models["diffusion"]
         diffusion.to(device)
 
-        timesteps = tqdm(sampler.timesteps)
+        timesteps = tqdm(sampler.timesteps, disable=not show_progress)
         for i, timestep in enumerate(timesteps):
             # (1, 320)
             time_embedding = get_time_embedding(timestep).to(device)
@@ -125,11 +140,16 @@ def generate(
             if do_cfg:
                 model_input = model_input.repeat(2,1,1,1)
                 model_output = diffusion(model_input , context , time_embedding)
-                
+
+            else:
+                model_output = diffusion(model_input, context, time_embedding)
+
             if do_cfg:
                 output_cond , output_uncond = model_output.chunk(2)
                 model_output = cfg_scale * (output_cond - output_uncond) + output_uncond
             latents = sampler.step(timestep , latents,model_output)
+            if progress_callback is not None:
+                progress_callback(i + 1, len(sampler.timesteps))
             
         to_idle(diffusion)
         
@@ -141,7 +161,7 @@ def generate(
         to_idle(decoder)
         images = rescale(images , (-1,1) , (0,255),clamp=True)
         images = images.permute(0,2,3,1)
-        images = images.to("cpu" , torch.unit8).numpy()
+        images = images.to("cpu", dtype=torch.uint8).numpy()
         return images[0]
     
 def rescale(x , old_range , new_range , clamp=False):
@@ -157,6 +177,6 @@ def rescale(x , old_range , new_range , clamp=False):
 def get_time_embedding(timestep):
     freqs = torch.pow(10000 , -torch.arange(start =0 , end=160 , dtype=torch.float32) / 160)
     x = torch.tensor([timestep] , dtype=torch.float32)[: , None] * freqs[None]
-    return torch.cat(torch.cos(x),torch.sin(x),dim=-1)
+    return torch.cat((torch.cos(x), torch.sin(x)), dim=-1)
     
         

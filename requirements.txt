@@ -1,1 +1,6 @@
 torch
+numpy
+tqdm
+pytorch-lightning
+Pillow
+transformers
